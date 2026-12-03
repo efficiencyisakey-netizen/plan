@@ -1799,6 +1799,9 @@ td.est{color:var(--muted);font-style:italic}
         h+='<div class="cacards"><div class="cacard"><span class="dim">Total TTC</span><b>'+eur(tot)+'</b>'+(cmp==null?'':'<span class="dim">'+(cmp>=0?'+':'')+cmp.toFixed(0)+' % vs sem. précédente</span>')+'</div>'+
           '<div class="cacard"><span class="dim">Wellpass</span><b>'+eur(cur.wp)+'</b><span class="dim">'+cur.wpN+' séances payées · '+cur.wpTrial+' d\'essai (0 €)</span></div>'+
           '<div class="cacard"><span class="dim">ClassPass</span><b>'+eur(cur.cp)+'</b><span class="dim">'+cur.cpN+' réservations</span></div></div>';
+        h+=statsCards(aggRows(r.cur,fmt(wk),fmt(end)));
+        var uc=uncov(r.cur,wk,fmt(wk),fmt(end)).filter(function(k){return k<=fmt(new Date())});
+        if(uc.length)h+='<div class="bad">Jours non calculés ou incomplets : '+ranges(uc)+'. Lancez-les depuis l\'extension.</div>';
         h+='<table><thead><tr><th>Jour</th><th>Wellpass</th><th>ClassPass</th><th>Total</th></tr></thead><tbody>';
         for(var i=0;i<7;i++){
           var k=fmt(addDays(wk,i)),d=cur.days[k];
@@ -1824,6 +1827,49 @@ td.est{color:var(--muted);font-style:italic}
       box.querySelector("#caRg").onclick=function(){rangeView()};
       box.querySelector("#caX").onclick=close;
     }
+    /* ----- détail par source : cours, gratuits / payés, coachings ----- */
+    function aggRows(doc,f,t){
+      var o={wpN:0,wpPaid:0,wpFree:0,wpEur:0,cpN:0,cpPaid:0,cpFree:0,cpUnk:0,cpEur:0,erC:0,erP:0,hasEr:false};
+      if(!doc)return o;
+      ((doc.wp&&doc.wp.rows)||[]).forEach(function(x){if(x[0]<f||x[0]>t)return;o.wpN++;if(x[4])o.wpFree++;else{o.wpPaid++;o.wpEur+=x[3]}});
+      ((doc.cp&&doc.cp.rows)||[]).forEach(function(x){if(x[0]<f||x[0]>t)return;o.cpN+=x[4];o.cpEur+=x[5];if(x[6]==null)o.cpUnk+=x[4];else{o.cpFree+=x[6];o.cpPaid+=x[7]}});
+      if(doc.er){o.hasEr=true;(doc.er.rows||[]).forEach(function(x){if(x[0]<f||x[0]>t)return;if(x[4]==="coaching")o.erP++;else o.erC++})}
+      return o;
+    }
+    function addAgg(a,b){
+      Object.keys(b).forEach(function(k){if(k==="hasEr")a.hasEr=a.hasEr||b.hasEr;else a[k]=(a[k]||0)+b[k]});
+      return a;
+    }
+    function statsCards(o){
+      var tot=o.wpN+o.cpN+o.erC;
+      return '<div class="cacards">'+
+        '<div class="cacard"><span class="dim">Total cours réservés</span><b>'+tot+'</b><span class="dim">Wellpass + ClassPass + Erdv</span></div>'+
+        '<div class="cacard"><span class="dim">ClassPass</span><b>'+o.cpN+' résa</b><span class="dim">'+o.cpPaid+' payées · '+o.cpFree+' gratuites'+(o.cpUnk?' · '+o.cpUnk+' sans détail':'')+'</span></div>'+
+        '<div class="cacard"><span class="dim">Wellpass</span><b>'+o.wpN+' séances</b><span class="dim">'+o.wpPaid+' payées · '+o.wpFree+' gratuites (1re séance)</span></div>'+
+        '<div class="cacard"><span class="dim">Espace rendez-vous</span><b>'+(o.hasEr?o.erC+' RDV':'–')+'</b><span class="dim">'+(o.hasEr?o.erP+' coachings privés · paiement à vérifier':'non relevé par l\'extension')+'</span></div></div>';
+    }
+    function covOf(doc,m){
+      if(Array.isArray(doc.cov))return doc.cov;
+      var u=String(doc.updated||"").slice(0,10),we=fmt(addDays(m,6));
+      return [[fmt(m),u>we?we:fmt(addDays(new Date((u||fmt(m))+"T12:00:00"),-1))]];
+    }
+    function uncov(doc,m,f,t){
+      var cv=covOf(doc,m),out=[],a=fmt(m)>f?fmt(m):f,e=fmt(addDays(m,6)),b=e<t?e:t;
+      for(var d=new Date(a+"T12:00:00");fmt(d)<=b;d=addDays(d,1)){
+        var k=fmt(d);if(!cv.some(function(c){return k>=c[0]&&k<=c[1]}))out.push(k);
+      }
+      return out;
+    }
+    function ranges(keys){
+      var out=[],s=null,p=null,sh=function(k){return k.slice(8)+"/"+k.slice(5,7)};
+      keys.sort().forEach(function(k){
+        if(p&&fmt(addDays(new Date(p+"T12:00:00"),1))===k){p=k;return}
+        if(s)out.push(s===p?sh(s):sh(s)+"–"+sh(p));
+        s=p=k;
+      });
+      if(s)out.push(s===p?sh(s):sh(s)+"–"+sh(p));
+      return out.join(", ");
+    }
     /* ----- période libre (deux dates) ----- */
     var rg={from:"",to:""};
     function rangeView(res){
@@ -1843,7 +1889,7 @@ td.est{color:var(--muted);font-style:italic}
     function rangeCalc(){
       var f=rg.from,t=rg.to,mons=[];
       for(var m=mondayOf(new Date(f+"T12:00:00"));fmt(m)<=t;m=addDays(m,7))mons.push(m);
-      var W=[],miss=[],part=[],p=Promise.resolve();
+      var W=[],miss=[],unc=[],AG={wpN:0,wpPaid:0,wpFree:0,wpEur:0,cpN:0,cpPaid:0,cpFree:0,cpUnk:0,cpEur:0,erC:0,erP:0,hasEr:false},p=Promise.resolve();
       box.innerHTML='<div class="dim">Calcul…</div>';
       mons.forEach(function(m){p=p.then(function(){return api({op:"get",pin:pin,week:fmt(m)}).then(function(r){
         if(!r.ok)throw new Error("pin");
@@ -1851,7 +1897,7 @@ td.est{color:var(--muted);font-style:italic}
         var o={wp:0,wpN:0,wpT:0,cp:0,cpN:0};
         ((r.cur.wp&&r.cur.wp.rows)||[]).forEach(function(x){if(x[0]<f||x[0]>t)return;if(x[4])o.wpT++;else{o.wp+=x[3];o.wpN++}});
         ((r.cur.cp&&r.cur.cp.rows)||[]).forEach(function(x){if(x[0]<f||x[0]>t)return;o.cp+=x[5];o.cpN+=x[4]});
-        if(r.cur.updated&&String(r.cur.updated).slice(0,10)<fmt(addDays(m,6)))part.push(m);
+        addAgg(AG,aggRows(r.cur,f,t));uncov(r.cur,m,f,t).forEach(function(k){unc.push(k)});
         W.push({m:m,o:o});
       })})});
       p.then(function(){
@@ -1861,11 +1907,12 @@ td.est{color:var(--muted);font-style:italic}
         var h='<div class="cacards"><div class="cacard"><span class="dim">Total TTC</span><b>'+eur(T.wp+T.cp)+'</b></div>'+
           '<div class="cacard"><span class="dim">Wellpass</span><b>'+eur(T.wp)+'</b><span class="dim">'+T.wpN+' séances payées · '+T.wpT+' d\'essai (0 €)</span></div>'+
           '<div class="cacard"><span class="dim">ClassPass</span><b>'+eur(T.cp)+'</b><span class="dim">'+T.cpN+' réservations</span></div></div>';
+        h+=statsCards(AG);
         h+='<table><thead><tr><th>Semaine du</th><th>Wellpass</th><th>ClassPass</th><th>Total</th></tr></thead><tbody>';
         W.forEach(function(w){h+='<tr><td>'+d(w.m)+'</td><td>'+eur(w.o.wp)+'</td><td>'+eur(w.o.cp)+'</td><td>'+eur(w.o.wp+w.o.cp)+'</td></tr>'});
         h+='</tbody><tfoot><tr><td>Total</td><td>'+eur(T.wp)+'</td><td>'+eur(T.cp)+'</td><td>'+eur(T.wp+T.cp)+'</td></tr></tfoot></table>';
         if(miss.length)h+='<div class="bad">Semaines non calculées (non comptées) : '+miss.map(function(m){return d(m)}).join(", ")+'. Lancez-les depuis l\'extension.</div>';
-        if(part.length)h+='<div class="bad">Semaines calculées avant leur fin (incomplètes) : '+part.map(function(m){return d(m)}).join(", ")+'. Relancez-les depuis l\'extension.</div>';
+        if(unc.length)h+='<div class="bad">Jours non calculés ou incomplets : '+ranges(unc)+'. Relancez-les depuis l\'extension.</div>';
         rangeView(h);
       }).catch(function(){pin="";keypad("enter",null,'<span class="bad">Session expirée, entrez le code.</span>')});
     }
